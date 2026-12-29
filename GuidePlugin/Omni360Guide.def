@@ -1,0 +1,3 @@
+LIBRARY Omni360Guide.xex
+EXPORTS
+    BgdlGetApi @100 NONAME

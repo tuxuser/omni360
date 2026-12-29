@@ -10,7 +10,7 @@ The solution has three projects:
 
 `XboxTLS2.vcxproj` is the main executable. It holds the app entry point, the archive.org client, the drawn UI, STFS parsing, HTTPS download logic, the XboxTLS wrapper, the DNS helper, logging, and the embedded BearSSL, zlib, LZMA and dmc_unrar sources.
 
-`GuidePlugin/Omni360Guide.vcxproj` builds `Omni360Guide.xex`, a small system module for an "Omni360 Home" button in the Xbox Guide (the `guide-home:` setting) and, when `guide-temps:` is on (the default), the console's CPU, GPU, memory and case temperatures, the running game's Title ID and its title update version on the Guide's Home tab. It also counts the time played in each game (`play-time:`, on by default), so Omni360 loads it at start for that even with the Guide setting off. All three are toggled in Settings → General → Xbox Guide. The same plugin runs the in-game trainer menu (`TrainerMenu.cpp`, the `trainer-menu:` shortcut), opening a native message box while a game with its trainer runs. It also brings the console's Avatar Editor back to Omni360 when Omni360 opened it, so Omni360 loads it for that even with the Guide setting off. It is built first: the main project embeds it in `Omni360.xex` as a section (`AdditionalSections` in `XboxTLS2.vcxproj`), and `LoadGuidePlugin` in `Launch.cpp` loads it from there.
+`GuidePlugin/Omni360Guide.vcxproj` builds `Omni360Guide.xex`, a small system module for an "Omni360 Home" button in the Xbox Guide (the `guide-home:` setting) and, when `guide-temps:` is on (the default), the console's CPU, GPU, memory and case temperatures, the running game's Title ID and its title update version on the Guide's Home tab. It also counts the time played in each game (`play-time:`, on by default), so Omni360 loads it at start for that even with the Guide setting off. All three are toggled in Settings → General → Xbox Guide. The same plugin runs the in-game trainer menu (`TrainerMenu.cpp`, the `trainer-menu:` shortcut), opening a native message box while a game with its trainer runs. It also brings the console's Avatar Editor back to Omni360 when Omni360 opened it, so Omni360 loads it for that even with the Guide setting off. And it holds the background downloader (`BackgroundDownload/`), which other apps and plugins reach through the plugin's one export. It is built first: the main project embeds it in `Omni360.xex` as a section (`AdditionalSections` in `XboxTLS2.vcxproj`), and `LoadGuidePlugin` in `Launch.cpp` loads it from there.
 
 `Common/AtgFramework2010.vcxproj` builds the ATG framework — Microsoft helper/sample code. The app uses it for the on-screen console, D3D device setup and font rendering. Its internals are out of scope here.
 
@@ -26,6 +26,7 @@ The repository's top level has the solution, the project files and `xex.xml`, an
 |---|---|
 | `src/` | the app's own source |
 | `GuidePlugin/` | the Guide plugin, above |
+| `BackgroundDownload/` | the background downloader, compiled into the Guide plugin with `SSL/`. See its [README](../BackgroundDownload/README.md) |
 | `InputBridgePlugin/` | a separate DashLaunch plugin that injects virtual controllers, driven from a PC by `tools/omni360_input_bridge.py`. Not in the solution; its README says how to build and use it. Its `xkelib/` folder is also what the Guide plugin builds against |
 | `helper/` | Omni360 Helper, the PC/Mac/Linux download helper, in Go. See [PC helper](pc-helper.md) and `RELEASING.md` |
 | `Languages/` | the translations, compiled into `src/LanguagePacks.h` by `tools/make_languages.py`. See `Languages/README.md` |
@@ -93,7 +94,7 @@ The logo comes from `Media/Omni360-logo.svg`. `tools/make_wordmark.py` reads it 
 
 ## Embedded Libraries And Vendor Code
 
-`SSL/` is BearSSL source, compiled directly into the main binary. These docs cover how `XboxTLS.cpp` uses BearSSL, not BearSSL internals.
+`SSL/` is BearSSL source, compiled directly into the main binary, and into the Guide plugin for the background downloader. These docs cover how `XboxTLS.cpp` uses BearSSL, not BearSSL internals.
 
 `Common/` is ATG/XDK sample framework code, treated as a black box.
 

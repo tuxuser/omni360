@@ -33,7 +33,7 @@
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release Retail|Xbox 360'">
     <ClCompile>
-      <AdditionalIncludeDirectories>..\InputBridgePlugin\xkelib;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <AdditionalIncludeDirectories>..\InputBridgePlugin\xkelib;..\BackgroundDownload;..\SSL;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <DebugInformationFormat>ProgramDatabase</DebugInformationFormat>
       <WarningLevel>Level3</WarningLevel>
       <Optimization>Full</Optimization>
@@ -53,6 +53,7 @@
       <OptimizeReferences>true</OptimizeReferences>
       <EnableCOMDATFolding>true</EnableCOMDATFolding>
       <SetChecksum>true</SetChecksum>
+      <ModuleDefinitionFile>Omni360Guide.def</ModuleDefinitionFile>
       <AdditionalOptions>/dll %(AdditionalOptions)</AdditionalOptions>
       <ProgramDatabaseFile>$(OutDir)Omni360Guide.pdb</ProgramDatabaseFile>
     </Link>
@@ -63,9 +64,32 @@
   <ItemGroup>
     <ClCompile Include="main.cpp" />
     <ClCompile Include="TrainerMenu.cpp" />
+    <ClCompile Include="SystemSeeder.cpp" />
+  </ItemGroup>
+  <!-- The background downloader and the BearSSL it uses; the linker drops what
+       it doesn't. -->
+  <ItemGroup>
+    <ClCompile Include="..\BackgroundDownload\ack_pacer.cpp" />
+    <ClCompile Include="..\BackgroundDownload\ack_pacing.cpp" />
+    <ClCompile Include="..\BackgroundDownload\chacha20_poly1305.cpp" />
+    <ClCompile Include="..\BackgroundDownload\download_queue.cpp" />
+    <ClCompile Include="..\BackgroundDownload\download_view.cpp" />
+    <ClCompile Include="..\BackgroundDownload\downloader.cpp" />
+    <ClCompile Include="..\BackgroundDownload\enlarge_packet_pool.cpp" />
+    <ClCompile Include="..\BackgroundDownload\file_writer.cpp" />
+    <ClCompile Include="..\BackgroundDownload\http_client.cpp" />
+    <ClCompile Include="..\BackgroundDownload\http_connection.cpp" />
+    <ClCompile Include="..\BackgroundDownload\net_stream.cpp" />
+    <ClCompile Include="..\BackgroundDownload\packet_pool.cpp" />
+    <ClCompile Include="..\BackgroundDownload\parallel_transfer.cpp" />
+    <ClCompile Include="..\BackgroundDownload\queue_storage.cpp" />
+    <ClCompile Include="..\BackgroundDownload\trust_anchors.cpp" />
+    <ClCompile Include="..\BackgroundDownload\url.cpp" />
+    <ClCompile Include="..\SSL\**\*.c" />
   </ItemGroup>
   <ItemGroup>
     <None Include="xex.xml" />
+    <None Include="Omni360Guide.def" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
   <ImportGroup Label="ExtensionTargets">

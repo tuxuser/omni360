@@ -12,4 +12,5 @@
        imagexex refuses a system DLL's base in the 0x9... range. -->
   <baseaddr addr="0x81D00000"/>
   <sysdll/>
+  <exportcontainer name="Omni360Guide.xex"/>
 </xex>

@@ -31,6 +31,9 @@ Guide is left alone until that's gone.
 
 And it counts the time played in each game (issue #119): Omni360 loads it at
 start for that too, unless "play-time: off". See PlayTick.
+
+And it holds the background downloader (BackgroundDownload/), which any app or
+plugin can give files to download while games run.
 */
 
 #include <xtl.h>
@@ -38,6 +41,7 @@ start for that too, unless "play-time: off". See PlayTick.
 #include <stdarg.h>
 #include <xkelib.h>
 #include "TrainerMenu.h"
+#include "include/background_download_host.h"
 
 #define XAM_XUI_SCENE_CREATE 855 // 0x357, as xkelib's export tables have it
 
@@ -1912,6 +1916,8 @@ static DWORD WINAPI GuideWorker(LPVOID)
         GuideLog("xam.xex isn't loaded");
         return 0;
     }
+    // False if BackgroundDownload.xex runs it already, or on another system version.
+    GuideLog(BgdlStart() ? "background downloader started" : "background downloader not started");
     NoteOmni360Path(xam);
     g_launchTitle = (XamLoaderLaunchTitleExFn)XamExport(xam, XAM_LOADER_LAUNCH_TITLE_EX);
     g_currentTitleId = (GetTitleIdFn)XamExport(xam, XAM_GET_CURRENT_TITLE_ID);
