@@ -879,24 +879,20 @@ static DWORD WINAPI GuidePluginLoadEntry(LPVOID parameter)
     return 0;
 }
 
-// The plugin, from inside Omni360's XEX, to the folder beside Omni360's own
-// files - unless the one there is the same already, so it isn't rewritten
-// every start.
-static bool WriteGuidePlugin()
+// A module from inside Omni360's XEX to path - unless the one there is the
+// same already, so it isn't rewritten every start.
+static bool WriteEmbeddedModule(const char *section, const char *path)
 {
     PVOID data = NULL;
     ULONG size = 0;
-    if (!XGetModuleSection(GetModuleHandle(NULL), GUIDE_PLUGIN_SECTION, &data, &size) || data == NULL || size == 0)
+    if (!XGetModuleSection(GetModuleHandle(NULL), section, &data, &size) || data == NULL || size == 0)
     {
-        dprintf("[guide] this build has no plugin inside it\n");
+        dprintf("[guide] this build has no \"%s\" inside it\n", section);
         return false;
     }
 
-    char folder[512], copy[600];
-    OwnDataFolder(folder, sizeof(folder), false);
-    OwnDataPath(GUIDE_PLUGIN_NAME, copy, sizeof(copy), false);
     FILE *in = NULL;
-    if (fopen_s(&in, copy, "rb") == 0 && in != NULL)
+    if (fopen_s(&in, path, "rb") == 0 && in != NULL)
     {
         // The same bytes? Then it's this version, written before.
         bool same = true;
@@ -913,19 +909,33 @@ static bool WriteGuidePlugin()
             return true;
     }
 
-    CreateDirectoryA(folder, NULL);
     FILE *out = NULL;
-    if (fopen_s(&out, copy, "wb") != 0 || out == NULL)
+    if (fopen_s(&out, path, "wb") != 0 || out == NULL)
     {
-        dprintf("[guide] couldn't write %s\n", copy);
+        dprintf("[guide] couldn't write %s\n", path);
         return false;
     }
-    const bool ok = fwrite(data, 1, size, out) == size && fclose(out) == 0;
-    if (!ok)
-        dprintf("[guide] couldn't write the plugin to %s\n", copy);
-    else
-        dprintf("[guide] wrote the plugin to %s (%lu bytes)\n", copy, (unsigned long)size);
+    const bool written = fwrite(data, 1, size, out) == size;
+    const bool ok = fclose(out) == 0 && written;
+    dprintf(ok ? "[guide] wrote %s (%lu bytes)\n" : "[guide] couldn't write all of %s (%lu bytes)\n", path,
+            (unsigned long)size);
     return ok;
+}
+
+static bool WriteGuidePlugin()
+{
+    char folder[512], path[600];
+    OwnDataFolder(folder, sizeof(folder), false);
+    OwnDataPath(GUIDE_PLUGIN_NAME, path, sizeof(path), false);
+    CreateDirectoryA(folder, NULL);
+    return WriteEmbeddedModule(GUIDE_PLUGIN_SECTION, path);
+}
+
+// The list behind Active Downloads. The plugin's downloader loads it from there.
+static void WriteDownloadView()
+{
+    CreateDirectoryA("Hdd1:\\Download", NULL);
+    WriteEmbeddedModule("dlview", "Hdd1:\\Download\\GuideDownloadView.xex");
 }
 
 // DashLaunch's StartSysModule on devicePath, on a thread of this title's, for
@@ -1004,6 +1014,7 @@ GuidePluginResult LoadGuidePlugin(bool guide)
     }
     if (!WriteGuidePlugin())
         return GUIDE_PLUGIN_FAILED;
+    WriteDownloadView(); // the plugin does without it
     if (!guide)
     {
         FILE *marker = NULL;

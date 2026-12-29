@@ -27,6 +27,7 @@ The repository's top level has the solution, the project files and `xex.xml`, an
 | `src/` | the app's own source |
 | `GuidePlugin/` | the Guide plugin, above |
 | `BackgroundDownload/` | the background downloader, compiled into the Guide plugin with `SSL/`. See its [README](../BackgroundDownload/README.md) |
+| `GuideDownloadView/` | the list of background downloads in the Guide, built into `GuideDownloadView.xex`, which `Omni360.xex` embeds. Visual Studio can't build it, so the XEX is checked in. See its [README](../GuideDownloadView/README.md) |
 | `InputBridgePlugin/` | a separate DashLaunch plugin that injects virtual controllers, driven from a PC by `tools/omni360_input_bridge.py`. Not in the solution; its README says how to build and use it. Its `xkelib/` folder is also what the Guide plugin builds against |
 | `helper/` | Omni360 Helper, the PC/Mac/Linux download helper, in Go. See [PC helper](pc-helper.md) and `RELEASING.md` |
 | `Languages/` | the translations, compiled into `src/LanguagePacks.h` by `tools/make_languages.py`. See `Languages/README.md` |

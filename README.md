@@ -196,7 +196,7 @@ If you'd like to chip in anyway, you can sponsor it on GitHub. It's entirely opt
 
 ## License
 
-AGPL-3.0, inherited from the original X-Store project (see `LICENSE`). Vendored components keep their own licenses: BearSSL (`SSL/`, MIT), the background downloader (`BackgroundDownload/`, MIT or Apache-2.0) with OpenSSL's ChaCha20 and Poly1305 code (`BackgroundDownload/openssl_code.inc`, Apache-2.0), zlib (`zlib/`, zlib license), cJSON (`cJSON.c/.h`, MIT), dmc_unrar (`dmc_unrar/`, GPL-2.0-or-later), FatFs (`fatfs/`, its own BSD-style licence), the Selawik, Open Sans, Space Grotesk and Space Mono fonts (OFL), and the Phosphor icon font (MIT). A modified version you distribute must stay under AGPL-3.0 with copyright notices preserved and source available to anyone you give the binary to.
+AGPL-3.0, inherited from the original X-Store project (see `LICENSE`). Vendored components keep their own licenses: BearSSL (`SSL/`, MIT), the background downloader (`BackgroundDownload/` and `GuideDownloadView/`, MIT or Apache-2.0) with OpenSSL's ChaCha20 and Poly1305 code (`BackgroundDownload/openssl_code.inc`, Apache-2.0), zlib (`zlib/`, zlib license), cJSON (`cJSON.c/.h`, MIT), dmc_unrar (`dmc_unrar/`, GPL-2.0-or-later), FatFs (`fatfs/`, its own BSD-style licence), the Selawik, Open Sans, Space Grotesk and Space Mono fonts (OFL), and the Phosphor icon font (MIT). A modified version you distribute must stay under AGPL-3.0 with copyright notices preserved and source available to anyone you give the binary to.
 
 ### Credits
 
