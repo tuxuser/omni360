@@ -45,6 +45,7 @@ end-to-end on real hardware against a real 27-game library.
 #include "DevBuild.h" // the debug panel is a development build's
 #include "Strings.h" // Tr() - every string the UI shows
 #include "parsing.h" // LogEscapePercent, for names in the log
+#include "BackgroundTransfer.h"
 #include "DownloadQueue.h"
 #include "SearchWorker.h"
 #include "CoverArt.h"
@@ -23313,8 +23314,14 @@ static const InstalledGame *PageLibraryGame(const Library &lib)
     return LibraryGameForStoreGame(lib, g_storeGame);
 }
 
-// Leaving stops the queue, so it asks first when there's anything in it
-// still to do. True to go ahead.
+// What leaving does to the jobs in the queue.
+static const char *LeavingText()
+{
+    return Tr(BackgroundAvailable() ? STR_LEAVING_CONTINUES_IN_BACKGROUND : STR_LEAVING_STOPS_THEM_FILES_THAT);
+}
+
+// Leaving stops the queue, or most of it, so it asks first when there's
+// anything in it still to do. True to go ahead.
 static bool ConfirmLeaving()
 {
     int pending = PendingDownloadCount() + PendingDiscJobCount() + PendingGameJobCount() + PendingFileJobCount();
@@ -23326,7 +23333,7 @@ static bool ConfirmLeaving()
     message[sizeof(message) - 1] = '\0';
 
     return ShowConfirmUI(Tr(STR_LEAVE_OMNI360), message,
-                         Tr(STR_LEAVING_STOPS_THEM_FILES_THAT),
+                         LeavingText(),
                          Tr(STR_LEAVE));
 }
 
@@ -23701,7 +23708,7 @@ static bool ExitMenu()
     actions[count++] = EXIT_TURN_OFF;
 
     const int answer = ShowAlertListExUI(Tr(STR_EXIT_OMNI360), message, rows, NULL, count, 0, icons, NULL, false,
-                                         pending > 0 ? Tr(STR_LEAVING_STOPS_THEM_FILES_THAT) : NULL);
+                                         pending > 0 ? LeavingText() : NULL);
     g_exitAction = (answer >= 0 && answer < count) ? actions[answer] : EXIT_NONE;
     return g_exitAction != EXIT_NONE;
 }
@@ -31872,7 +31879,7 @@ static void RunTileAction(Shell &shell, const Library &lib, const char *gamesPat
         message[sizeof(message) - 1] = '\0';
         const char *rows[1] = { Tr(off ? STR_EXIT_TURN_OFF : STR_EXIT_RESTART) };
         const int answer = ShowAlertListExUI(rows[0], message, rows, NULL, 1, 0, NULL, NULL, false,
-                                             pending > 0 ? Tr(STR_LEAVING_STOPS_THEM_FILES_THAT) : NULL);
+                                             pending > 0 ? LeavingText() : NULL);
         ResyncUiInput();
         if (answer == 0)
         {
@@ -38746,7 +38753,7 @@ int main()
                     const int pending = PendingDownloadCount() + PendingDiscJobCount() +
                                        PendingGameJobCount() + PendingFileJobCount();
                     const int pick = ShowAlertListExUI(heading, NULL, rows, NULL, 2, 0, icons, NULL, false,
-                                                      pending > 0 ? Tr(STR_LEAVING_STOPS_THEM_FILES_THAT) : NULL);
+                                                      pending > 0 ? LeavingText() : NULL);
                     acted = true;
                     if (pick == 1)
                     {

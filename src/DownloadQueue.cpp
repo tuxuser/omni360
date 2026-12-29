@@ -8,6 +8,7 @@ DESCRIPTION : the download queue - DLC packs and title updates, installed one
 
 #include "DownloadQueue.h"
 #include "Strings.h" // Tr() - every string the UI shows
+#include "BackgroundTransfer.h"
 #include "PcHelper.h" // a cancelled pack dropped from the PC, and its progress there
 #include "downloadFile.h" // FormatBytes, DownloadProgressFn
 #include "HttpPlain.h"    // HttpDownloadPlain, for a homebrew mirror
@@ -53,6 +54,10 @@ struct QueueJob
     // The Content folder this one installs to - its game's drive's, with
     // "Same drive as the game" on (issue #50). Empty for Settings' one.
     char contentBase[512];
+
+    // The file the background downloader is fetching for this job, for a
+    // cancel while the job isn't running (BackgroundForget). Empty for none.
+    char backgroundFile[256];
 
     // The worker's own counters, kept here so its progress callbacks - which
     // get nothing but byte counts - can turn them into a fraction for the
@@ -223,6 +228,8 @@ static void SaveQueueStateLocked()
 
         if (job.contentBase[0] != '\0')
             AppendQueueStateText(text, QUEUE_STATE_MAX, &at, "content=%s\n", job.contentBase);
+        if (job.backgroundFile[0] != '\0')
+            AppendQueueStateText(text, QUEUE_STATE_MAX, &at, "background=%s\n", job.backgroundFile);
         if (paused)
             AppendQueueStateText(text, QUEUE_STATE_MAX, &at, "paused=1\n");
         if (job.view.fraction >= 0.0f)
@@ -335,6 +342,49 @@ static bool ActiveJobCancelled()
     LeaveCriticalSection(&g_lock);
     return cancelled;
 }
+
+// The active job, for its downloads in the background.
+class ActiveBackgroundJob : public BackgroundJob
+{
+public:
+    explicit ActiveBackgroundJob(const char *name_) : name(name_) {}
+    virtual const char *Name() { return name; }
+    virtual BackgroundStop Stop()
+    {
+        // The app closing comes first: it cancels every job, and this one
+        // carries on.
+        BackgroundStop stop = BACKGROUND_CONTINUE;
+        EnterCriticalSection(&g_lock);
+        if (g_shutdown)
+            stop = BACKGROUND_LEAVE;
+        else if (g_activeSlot >= 0 && g_jobs[g_activeSlot].cancelRequested)
+            stop = BACKGROUND_REMOVE;
+        else if (g_activeSlot >= 0 && g_jobs[g_activeSlot].pauseRequested)
+            stop = BACKGROUND_PAUSE;
+        LeaveCriticalSection(&g_lock);
+        return stop;
+    }
+    virtual void Removed()
+    {
+        EnterCriticalSection(&g_lock);
+        if (g_activeSlot >= 0)
+            g_jobs[g_activeSlot].cancelRequested = true;
+        LeaveCriticalSection(&g_lock);
+    }
+    virtual void NoteFile(const char *path)
+    {
+        EnterCriticalSection(&g_lock);
+        if (g_activeSlot >= 0)
+        {
+            CopyText(g_jobs[g_activeSlot].backgroundFile, sizeof(g_jobs[g_activeSlot].backgroundFile), path);
+            SaveQueueStateLocked();
+        }
+        LeaveCriticalSection(&g_lock);
+    }
+
+private:
+    const char *name;
+};
 
 // A DLC pack's two steps, and each one's share of the whole job's
 // percentage - and of the Queue's bar (SnapshotQueue's kPackWidths): reading
@@ -930,6 +980,7 @@ static bool FetchPortGameFile(const QueueJob &job, const char *dest, const PortG
     _snprintf(zipPath, sizeof(zipPath), bare ? "%s\\Omni360-game%s.part" : "%s\\Omni360-game%s.zip", dest, nth);
     zipPath[sizeof(zipPath) - 1] = '\0';
     const unsigned long long staged = FileSizeOf(zipPath);
+    const unsigned long long begun = BackgroundBytes(game.url, NULL, zipPath);
 
     // There already - a port installed again keeps the game it had: the
     // first type's file, by the name it's given or, without one, any of
@@ -965,8 +1016,9 @@ static bool FetchPortGameFile(const QueueJob &job, const char *dest, const PortG
     // to about two thirds.
     if (game.zipSize > 0)
     {
+        const unsigned long long here = begun > 0 ? begun : staged;
         const unsigned long long unpacked = bare ? 0 : game.size > 0 ? game.size : game.zipSize * 2;
-        const unsigned long long needed = (game.zipSize > staged ? game.zipSize - staged : 0) + unpacked;
+        const unsigned long long needed = (game.zipSize > here ? game.zipSize - here : 0) + unpacked;
         unsigned long long freeSpace = 0;
         if (DriveFreeSpace(dest, &freeSpace) && freeSpace < needed + PACK_SPACE_MARGIN)
         {
@@ -980,8 +1032,12 @@ static bool FetchPortGameFile(const QueueJob &job, const char *dest, const PortG
     SetActivePhase(Tr(STR_DOWNLOADING_THE_GAME), 0, 1, index, count, 0.0f); // the bar follows the files
     dprintf("[port] %s: %s\n", hb.title, game.url);
     static char server[2048];
-    int status = FindArchiveOrgServer(game.url, job.authHeader, server, sizeof(server));
-    if (status == 200 || status == 206)
+    int status = staged > 0 && begun == 0 ? BACKGROUND_UNAVAILABLE
+                            : BackgroundDownloadFile(game.url, job.authHeader, NULL, zipPath, 0, WorkerDownloadProgress);
+    const bool background = status != BACKGROUND_UNAVAILABLE;
+    if (!background)
+        status = FindArchiveOrgServer(game.url, job.authHeader, server, sizeof(server));
+    if (!background && (status == 200 || status == 206))
     {
         char headers[IAS3_AUTH_HEADER_MAX + 64];
         if (staged > 0)
@@ -1217,6 +1273,12 @@ static void RunHomebrew(const QueueJob &job, JobResult &result)
             // The LAN mirror: no Range, so always from the start.
             remove(archive);
             status = HttpDownloadPlain(url, archive, WorkerDownloadProgress);
+        }
+        else if ((FileSizeOf(archive) == 0 || BackgroundBytes(url, NULL, archive) > 0) &&
+                 (status = BackgroundDownloadFile(url, HttpAgentHeader(url), NULL, archive, 0,
+                                                  WorkerDownloadProgress)) != BACKGROUND_UNAVAILABLE)
+        {
+            // Done, or stopped with what came down kept by the downloader.
         }
         else if ((status = FollowRedirects(url, fetchUrl, sizeof(fetchUrl))) == 200)
         {
@@ -1470,12 +1532,17 @@ static DWORD WINAPI WorkerEntry(LPVOID)
         JobResult result;
         SetResult(result, QUEUE_OUTCOME_FAILED, Tr(STR_FAILED), "");
 
+        // Not the game's name: the Guide would show all of its DLC as one download.
+        ActiveBackgroundJob background(work.kind == QUEUE_JOB_HOMEBREW ? work.homebrew.title : work.view.title);
+        BackgroundSetJob(&background);
+
         if (work.kind == QUEUE_JOB_DLC_PACK)
             RunDlcPack(work, result);
         else if (work.kind == QUEUE_JOB_HOMEBREW)
             RunHomebrew(work, result);
         else
             RunTitleUpdate(work, result);
+        BackgroundSetJob(NULL);
 
         dprintf("[queue] job %d finished: %s - %s\n", work.id, result.text, result.detail);
 
@@ -1755,6 +1822,7 @@ struct RestoredJob
     char gameName[128];
     unsigned long titleId;
     char contentBase[512];
+    char backgroundFile[256];
     bool paused;
     float progress; // how far it had got, 0..1; negative if the file didn't say
 
@@ -1873,7 +1941,7 @@ static void QueueRestored(const RestoredJob &job, const char *authHeader, int *q
         (*queued)++;
         // A paused one shows how far it had got, as it did before the app
         // closed. One that's waiting will say for itself once it starts.
-        if (job.paused && job.progress >= 0.0f)
+        if ((job.paused && job.progress >= 0.0f) || job.backgroundFile[0] != '\0')
         {
             EnterCriticalSection(&g_lock);
             for (int i = 0; i < MAX_QUEUE_JOBS; ++i)
@@ -1881,7 +1949,9 @@ static void QueueRestored(const RestoredJob &job, const char *authHeader, int *q
                 QueueJob &q = g_jobs[i];
                 if (q.used && q.id == g_nextId - 1)
                 {
-                    q.view.fraction = job.progress > 1.0f ? 1.0f : job.progress;
+                    if (job.paused && job.progress >= 0.0f)
+                        q.view.fraction = job.progress > 1.0f ? 1.0f : job.progress;
+                    CopyText(q.backgroundFile, sizeof(q.backgroundFile), job.backgroundFile);
                     SyncView(q);
                 }
             }
@@ -1929,6 +1999,8 @@ void RestoreDownloadQueue(const char *authHeader)
             job.paused = (atoi(value) != 0);
         else if (strcmp(key, "content") == 0)
             CopyText(job.contentBase, sizeof(job.contentBase), value);
+        else if (strcmp(key, "background") == 0)
+            CopyText(job.backgroundFile, sizeof(job.backgroundFile), value);
         else if (strcmp(key, "progress") == 0)
             job.progress = atoi(value) / 1000.0f;
         else if (job.finished)
@@ -2166,6 +2238,12 @@ void CancelQueueJob(int id)
         {
             if (job.kind == QUEUE_JOB_DLC_PACK && job.pack.only[0] == '\0')
                 PcHelperForget(job.pack.item[0] != '\0' ? job.pack.item : "msx360gcdlc", job.pack.filename);
+
+            if (job.backgroundFile[0] != '\0')
+            {
+                BackgroundForget(job.backgroundFile);
+                DeleteFileA(job.backgroundFile); // whole already, perhaps
+            }
 
             // Never started, or not running now, so it can finish right here.
             JobResult result;

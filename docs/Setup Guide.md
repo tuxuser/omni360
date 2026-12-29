@@ -301,3 +301,5 @@ With **All, shuffled**, each track fades in and out, so one song never cuts into
 - **Garbled game names** — STFS display-name encoding. `StfsParser.cpp` detects UTF-8 versus UTF-16BE per file and re-encodes both to UTF-8. If a name still looks wrong, that is worth reporting rather than expected.
 
 Unfinished downloads survive quitting Omni360 or turning the console off: the Queue is saved, and each one carries on from where it stopped the next time Omni360 starts. A paused one stays paused. A download that failed isn't retried by itself; start it again from the game's page.
+
+With Omni360's Guide plugin loaded (**Settings → General → Xbox Guide**, with Omni360 Home or Count time played on), the file being downloaded also carries on while you play or use another app, and the Guide's Active Downloads lists it. Installing it, and the next job in the Queue, wait until you're back in Omni360. Removing it in the Guide while Omni360 is open cancels its job. Removed while Omni360 is closed, it starts again when Omni360 does.

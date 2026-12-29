@@ -1139,6 +1139,7 @@ A_GAMES_NAME_OR_PART = A game's name, or part of it - every list is searched
 UNINSTALLING = Uninstalling
 LEAVE_OMNI360 = Leave Omni360?
 LEAVING_STOPS_THEM_FILES_THAT = Leaving stops them. Files that already finished stay installed; a disc install is removed.
+LEAVING_CONTINUES_IN_BACKGROUND = The file being downloaded carries on in the background. The rest waits until Omni360 starts again; a disc install is removed.
 LEAVE = Leave
 EMULATOR_MISSING = Emulator missing
 THE_EMULATOR_THAT_PLAYS_ORIGINAL = The emulator that plays Original Xbox games isn't installed.

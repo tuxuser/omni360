@@ -21,6 +21,7 @@ rather than a scraped browser login session.
 */
 
 #include "ArchiveOrgDLC.h"
+#include "BackgroundTransfer.h"
 #include "downloadFile.h"
 #include "parsing.h"
 #include "cJSON.h"
@@ -1448,13 +1449,26 @@ static int DownloadUrlToFile(const std::string &url, const std::string &destPath
     // space counts against it - if the drive can't report one, go ahead.
     unsigned long long freeSpace = 0;
     if (expectedSize > 0 && DriveFreeSpace(destPath, &freeSpace) &&
-        freeSpace < expectedSize + DISK_SPACE_MARGIN)
+        freeSpace + BackgroundBytes(url, NULL, tempPath) < expectedSize + DISK_SPACE_MARGIN)
     {
         printFunction("ERROR: not enough space - needs %I64u bytes, the drive has %I64u free\n",
                       expectedSize, freeSpace);
         g_diskFull = true;
         g_diskFree = freeSpace;
         return -2;
+    }
+
+    const int status = BackgroundDownloadFile(url, authHeader, NULL, tempPath, expectedSize, progressFn);
+    if (status != BACKGROUND_UNAVAILABLE)
+    {
+        NoteAuthStatus(status, authHeader);
+        unsigned long long onDisk = 0;
+        if (status == 200 && (expectedSize == 0 || (FileSizeOnDisk(tempPath.c_str(), &onDisk) && onDisk == expectedSize)))
+            return MoveIntoPlace(tempPath, destPath, printFunction) ? status : -1;
+        if (status == 200)
+            printFunction("  Downloaded %I64u of %I64u bytes - incomplete\n", onDisk, expectedSize);
+        DeleteFileA(tempPath.c_str());
+        return status == 200 ? -1 : status;
     }
 
     for (int attempt = 1; attempt <= MAX_ATTEMPTS; ++attempt)
@@ -1604,13 +1618,27 @@ static int DownloadFileRange(const std::string &fileUrl0, unsigned long long fro
     g_diskFree = 0;
 
     unsigned long long freeSpace = 0;
-    if (DriveFreeSpace(destPath, &freeSpace) && freeSpace + staged < length + alsoNeeds + DISK_SPACE_MARGIN)
+    const BGDL_RANGE range = { from, length };
+    const unsigned long long begun = BackgroundBytes(fileUrl0, &range, tempPath);
+    const unsigned long long here = begun > 0 ? begun : staged;
+    if (DriveFreeSpace(destPath, &freeSpace) && freeSpace + here < g_diskNeeded + DISK_SPACE_MARGIN)
     {
         printFunction("ERROR: not enough space - needs %I64u more bytes, the drive has %I64u free\n",
-                      length + alsoNeeds - staged, freeSpace);
+                      g_diskNeeded - here, freeSpace);
         g_diskFull = true;
-        g_diskFree = freeSpace + staged;
+        g_diskFree = freeSpace + here;
         return -2;
+    }
+
+    // In the background if it can be, unless only this app has a part of it.
+    if (staged == 0 || begun > 0)
+    {
+        const int status = BackgroundDownloadFile(fileUrl0, authHeader, &range, tempPath, reportTotal, progressFn);
+        if (status != BACKGROUND_UNAVAILABLE)
+        {
+            NoteAuthStatus(status, authHeader);
+            return status == 200 ? 206 : status;
+        }
     }
 
     // Attempts in a row that got nothing. One that moves the file on starts
@@ -1954,6 +1982,22 @@ static int DownloadAndUnpackTogether(const std::string &rarUrl, const DlcMember 
     int status = FetchArchiveHead(rarUrl, member, authHeader, printFunction, &head);
     if (status != 206)
         return status;
+
+    // In the background the file is there only once it's whole, so the
+    // unpacking comes after, and the download below finds nothing left to do.
+    const BGDL_RANGE range = { from, length };
+    unsigned long long staged = 0;
+    FileSizeOnDisk(packedPath.c_str(), &staged);
+    if ((staged == 0 && BackgroundTakes(rarUrl, &range, packedPath)) || BackgroundBytes(rarUrl, &range, packedPath) > 0)
+    {
+        status = DownloadFileRange(rarUrl, from, length, packedPath, destPath, member.unpSize, authHeader,
+                                   printFunction, progressFn, length);
+        if (status != 206)
+        {
+            free(head);
+            return status;
+        }
+    }
 
     // The unpacker opens it before the first byte may have landed.
     FILE *touch = fopen(packedPath.c_str(), "ab");

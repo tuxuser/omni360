@@ -130,6 +130,10 @@ int httpRequestHTTPS(const std::string URL, HttpMethod method, const char *reque
 /// big the file should be.
 void HttpAllowFreshHandoff(bool allow);
 
+/// The User-Agent line for a host that expects Omni360's own, or NULL. For
+/// requests that don't go through httpRequestHTTPS.
+const char *HttpAgentHeader(const char *url);
+
 /// @brief A connection kept open across a run of small GET requests.
 ///
 /// httpRequestHTTPS opens a new connection for every request - DNS lookup,

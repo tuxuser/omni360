@@ -1297,6 +1297,16 @@ static const char *UserAgentFor(const char *domain)
     return HostIsConsoleMods(domain) ? CONSOLEMODS_AGENT : DEFAULT_USER_AGENT;
 }
 
+const char *HttpAgentHeader(const char *url)
+{
+    const char *host = strstr(url, "://");
+    if (host == NULL)
+        return NULL;
+    host += 3;
+    const std::string name(host, strcspn(host, ":/?#"));
+    return HostIsConsoleMods(name.c_str()) ? "User-Agent: " CONSOLEMODS_AGENT "\r\n" : NULL;
+}
+
 // A buffer-mode GET from the PC helper into a caller's buffer of capacity
 // bytes. HttpGetPlain writes a NUL after the body, which a caller's buffer may
 // have no room for, so it reads into one of its own and copies the body out.

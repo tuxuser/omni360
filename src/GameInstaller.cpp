@@ -6,6 +6,7 @@ DESCRIPTION : Downloads a Redump game's zip from archive.org and installs it as
 */
 
 #include "GameInstaller.h"
+#include "BackgroundTransfer.h"
 #include "Strings.h" // Tr() - every string the UI shows
 #include "InflateSource.h"
 #include "GodConvert.h"
@@ -34,8 +35,12 @@ DESCRIPTION : Downloads a Redump game's zip from archive.org and installs it as
 #include <string.h>
 #include <stdarg.h>
 #include <string>
+#include <vector>
 
 #define PIECE_SIZE        (32ULL * 1024 * 1024)
+// A piece the background downloader fetches. It downloads each as an item of
+// its own, so there are few, and a file can't pass 4 GB on FATX.
+#define BACKGROUND_PIECE_SIZE (1024ULL * 1024 * 1024)
 // archive.org's storage servers give a connection its own share - about
 // 1.3 MB/s each on a slow one, the same to a PC as to this console, and the
 // 255 KB receive buffer caps a fast one near 4 - and the shares add up: a PC
@@ -889,10 +894,13 @@ static void StagingNotePath(const char *dir, char *out, size_t outSize)
 // image sits inside it. Compared whole, so anything that moves invalidates
 // them.
 static void StagingNoteText(const GameRequest &req, unsigned long long dataStart, unsigned long long packed,
-                            unsigned long crc, char *out, size_t outSize)
+                            unsigned long crc, unsigned long long pieceSize, char *out, size_t outSize)
 {
-    _snprintf(out, outSize, "item=%s\nzip=%s\nsize=%I64u\nstart=%I64u\npacked=%I64u\ncrc=%08lX\n",
-              req.item, req.zipName, req.zipSize, dataStart, packed, crc);
+    char piece[40] = ""; // not said for the usual size, as notes before there were two don't
+    if (pieceSize != PIECE_SIZE)
+        _snprintf(piece, sizeof(piece), "piece=%I64u\n", pieceSize);
+    _snprintf(out, outSize, "item=%s\nzip=%s\nsize=%I64u\nstart=%I64u\npacked=%I64u\ncrc=%08lX\n%s",
+              req.item, req.zipName, req.zipSize, dataStart, packed, crc, piece);
     out[outSize - 1] = '\0';
 }
 
@@ -1036,7 +1044,7 @@ static InflatePoint *ReadStagingIndex(const char *dir, const char *note, unsigne
 // Which pieces of the download are already whole. A piece counts only at
 // exactly the length it covers: a shorter one was cut off mid-transfer, and
 // is fetched again rather than trusted.
-static unsigned long long ScanStagedPieces(const ZipPieces &pieces, unsigned long pieceCount,
+static unsigned long long ScanStagedPieces(const ZipPieces &pieces, unsigned long long pieceSize, unsigned long pieceCount,
                                            unsigned long long needed, bool *done, unsigned long *outCount)
 {
     unsigned long long bytes = 0;
@@ -1044,8 +1052,8 @@ static unsigned long long ScanStagedPieces(const ZipPieces &pieces, unsigned lon
 
     for (unsigned long index = 0; index < pieceCount; ++index)
     {
-        unsigned long long from = (unsigned long long)index * PIECE_SIZE;
-        unsigned long long length = (from + PIECE_SIZE > needed) ? needed - from : PIECE_SIZE;
+        unsigned long long from = (unsigned long long)index * pieceSize;
+        unsigned long long length = (from + pieceSize > needed) ? needed - from : pieceSize;
 
         char path[320];
         pieces.PiecePath(index, path, sizeof(path));
@@ -1061,6 +1069,28 @@ static unsigned long long ScanStagedPieces(const ZipPieces &pieces, unsigned lon
     return bytes;
 }
 
+// What the pieces that aren't whole take up on the drive. One that the
+// background downloader has begun has its full size at once. Parts from this
+// app's own connections are of no use to it, and are deleted.
+static unsigned long long BegunPieceBytes(const ZipPieces &pieces, unsigned long pieceCount, bool background)
+{
+    unsigned long long bytes = 0;
+    for (unsigned long index = 0; index < pieceCount; ++index)
+    {
+        char path[320];
+        pieces.PiecePath(index, path, sizeof(path));
+        const std::string own = std::string(path) + ".tmp";
+        if (background)
+        {
+            DeleteFileA(own.c_str());
+            bytes += FileSize((std::string(path) + ".part").c_str());
+        }
+        else
+            bytes += FileSize(own.c_str());
+    }
+    return bytes;
+}
+
 // Throws a staged download away. The note goes first: a piece still held open
 // somewhere can refuse to be deleted, and a folder left half-removed must not
 // be one a later run carries on from - without its note it is something
@@ -1070,6 +1100,7 @@ static void DiscardStaging(const char *dir)
     char path[600];
     StagingNotePath(dir, path, sizeof(path));
     DeleteFileA(path);
+    BackgroundForget(dir);
     RemoveFolder(dir);
 }
 
@@ -1412,6 +1443,7 @@ struct Download
     DWORD leftHelperAt;               // when a failing helper was moved away from
     const char *auth;
     ZipPieces *pieces;
+    unsigned long long pieceSize;
     unsigned long long total; // bytes of the zip that are needed
     unsigned long pieceCount;
     unsigned long nextPiece;
@@ -1645,8 +1677,8 @@ static DWORD WINAPI ConnectionEntry(LPVOID param)
         unsigned long index = d->nextPiece++;
         LeaveCriticalSection(&g_lock);
 
-        unsigned long long from = (unsigned long long)index * PIECE_SIZE;
-        unsigned long long to = from + PIECE_SIZE;
+        unsigned long long from = (unsigned long long)index * d->pieceSize;
+        unsigned long long to = from + d->pieceSize;
         if (to > d->total)
             to = d->total;
         unsigned long long length = to - from;
@@ -1664,7 +1696,12 @@ static DWORD WINAPI ConnectionEntry(LPVOID param)
         // often well into a piece, and are cut off after STALL_TIMEOUT_MS.
         bool got = false;
         int status = 0;
-        unsigned long long have = 0; // bytes of the piece already in tempPath
+        // Bytes of the piece already in tempPath. A big one is kept there over
+        // a pause.
+        const bool keepPart = d->pieceSize == BACKGROUND_PIECE_SIZE;
+        unsigned long long have = keepPart ? FileSize(tempPath) : 0;
+        if (have >= length)
+            have = 0;
         int fruitless = 0;           // tries in a row that brought nothing
         int tries = 0;
         bool noAnswer = false;  // the last try reached no server at all
@@ -1791,6 +1828,8 @@ static DWORD WINAPI ConnectionEntry(LPVOID param)
                 if (trickled)
                     StrikeServer(d, server, "Too slow");
             }
+            else if (keepPart && status == HTTP_STATUS_CANCELLED)
+                status = 206;
 
             // Whatever came of the rest, as long as it's the range asked for.
             bool spoilt = false;
@@ -1822,6 +1861,8 @@ static DWORD WINAPI ConnectionEntry(LPVOID param)
             }
             else
             {
+                if (keepPart && !spoilt && resumeFrom > 0 && (status == 401 || status == 403))
+                    break; // the keys, and what came before them is good
                 have = 0;
                 DeleteFileA(tempPath);
                 if (status == 401 || status == 403)
@@ -1851,7 +1892,7 @@ static DWORD WINAPI ConnectionEntry(LPVOID param)
                 fruitless = 0;
             }
         }
-        if (!got)
+        if (!got && !keepPart)
             DeleteFileA(tempPath);
 
         EnterCriticalSection(&g_lock);
@@ -2242,7 +2283,7 @@ public:
 
     void Behind(unsigned long long offset)
     {
-        for (; (unsigned long long)(dropped + 1) * PIECE_SIZE <= offset; ++dropped)
+        for (; (unsigned long long)(dropped + 1) * d->pieceSize <= offset; ++dropped)
         {
             char path[300];
             pieces->PiecePath(dropped, path, sizeof(path));
@@ -2305,12 +2346,12 @@ private:
     // piece behind the one before, and those can go.
     bool Fill(unsigned long long at)
     {
-        const unsigned long index = (unsigned long)(at / PIECE_SIZE);
+        const unsigned long index = (unsigned long)(at / d->pieceSize);
         if (!WaitFor(index))
             return false;
 
         // One piece at most - the next may not be here yet.
-        unsigned long long end = (unsigned long long)(index + 1) * PIECE_SIZE;
+        unsigned long long end = (unsigned long long)(index + 1) * d->pieceSize;
         if (end > d->total)
             end = d->total;
         unsigned long len = (end - at > CACHE_SIZE) ? CACHE_SIZE : (unsigned long)(end - at);
@@ -3337,6 +3378,98 @@ static void InstallMergedDisc(GameJob *job, GodSource *image, const GodImageInfo
     FinishLocked(job, QUEUE_OUTCOME_INSTALLED, Tr(STR_INSTALLED), Tr(STR_PLAY_IT_FROM_OMNI360_OR), true);
 }
 
+// Which size of piece to download in, and the note that says so. True if a run
+// before this one left pieces of this same file here to carry on from.
+static bool ChoosePieceSize(const char *dir, const GameRequest &req, unsigned long long dataStart,
+                            const ZipMember &member, bool compressedRar, bool background,
+                            unsigned long long *pieceSize, char *note, size_t noteSize)
+{
+    char wasHere[STAGING_NOTE_MAX];
+    ReadStagingNote(dir, wasHere, sizeof(wasHere));
+
+    *pieceSize = BACKGROUND_PIECE_SIZE;
+    StagingNoteText(req, dataStart, member.packed, member.crc, *pieceSize, note, noteSize);
+    if (strcmp(wasHere, note) == 0)
+        return true;
+
+    // A compressed RAR's pieces are deleted as the unpacking passes them, and
+    // the unpacking itself can't be picked up part way through, so those start
+    // over - unless they came in the background, where they are all there
+    // before the unpacking starts.
+    *pieceSize = PIECE_SIZE;
+    StagingNoteText(req, dataStart, member.packed, member.crc, *pieceSize, note, noteSize);
+    if (!compressedRar && strcmp(wasHere, note) == 0)
+        return true;
+
+    if (wasHere[0] != '\0')
+        dprintf("[game] what's staged here isn't this download any more - starting over\n");
+    if (background)
+    {
+        *pieceSize = BACKGROUND_PIECE_SIZE;
+        StagingNoteText(req, dataStart, member.packed, member.crc, *pieceSize, note, noteSize);
+    }
+    return false;
+}
+
+class GameBackgroundJob : public BackgroundJob
+{
+public:
+    explicit GameBackgroundJob(GameJob *job_) : job(job_) {}
+    virtual const char *Name() { return job->snap.gameName[0] != '\0' ? job->snap.gameName : job->snap.title; }
+    virtual BackgroundStop Stop()
+    {
+        // The app closing comes first: it cancels every job, and this one
+        // carries on.
+        EnterCriticalSection(&g_lock);
+        const BackgroundStop stop = g_shutdown    ? BACKGROUND_LEAVE
+                                    : job->cancel ? BACKGROUND_REMOVE
+                                    : job->pause  ? BACKGROUND_PAUSE
+                                                  : BACKGROUND_CONTINUE;
+        LeaveCriticalSection(&g_lock);
+        return stop;
+    }
+    virtual void Removed()
+    {
+        EnterCriticalSection(&g_lock);
+        job->cancel = true;
+        LeaveCriticalSection(&g_lock);
+    }
+    virtual void Progress(unsigned long long done, unsigned long long total, unsigned long long bytesPerSec)
+    {
+        SetPhase(job, GAME_STEP_DOWNLOADING, Tr(STR_LIB_DOWNLOADING), done, total, bytesPerSec);
+    }
+
+private:
+    GameJob *job;
+};
+
+// Returns once every piece is there, or as BackgroundFetch does.
+static int FetchInBackground(GameJob *job, const std::string &url, const ZipPieces &pieces,
+                             unsigned long long pieceSize, unsigned long pieceCount, unsigned long long needed)
+{
+    std::vector<BackgroundFile> files(pieceCount);
+    for (unsigned long i = 0; i < pieceCount; ++i)
+    {
+        char path[320];
+        pieces.PiecePath(i, path, sizeof(path));
+
+        BackgroundFile &file = files[i];
+        file.url = url;
+        file.headers = job->auth;
+        file.path = path;
+        file.hasRange = true;
+        file.range.offset = (unsigned long long)i * pieceSize;
+        file.range.length = needed - file.range.offset < pieceSize ? needed - file.range.offset : pieceSize;
+    }
+
+    GameBackgroundJob background(job);
+    int status;
+    do
+        status = BackgroundFetch(&files[0], (int)pieceCount, &background);
+    while (status == BACKGROUND_STOPPED && !Cancelled(job)); // paused, and resumed at once
+    return status;
+}
+
 static void RunJob(GameJob *job, const char *gamesPath)
 {
     PcHelperSetThreadBypass(true); // a disc game picks the helper itself, below
@@ -3393,9 +3526,13 @@ static void RunJob(GameJob *job, const char *gamesPath)
         return;
     }
 
+    // The background downloader follows /download/ to a server itself.
+    bool background = !viaHelper && BackgroundAvailable();
+    const bool ranked = !viaHelper && !background;
     SetPhase(job, GAME_STEP_FINDING, Tr(STR_FINDING_THE_FASTEST_SERVER), 0, 0, 0);
     std::string servers[MAX_SERVERS];
     int serverCount = 1;
+    servers[0] = url;
     if (viaHelper)
     {
         // The helper first; it picks archive.org's servers itself. archive.org
@@ -3414,7 +3551,7 @@ static void RunJob(GameJob *job, const char *gamesPath)
             dprintf("[game] archive.org (%s) stands in if the PC stops answering\n", HostOf(backup).c_str());
         }
     }
-    else
+    else if (ranked)
         serverCount = RankServers(job, url, req.item, encodedZip, auth, req.zipSize, servers, MAX_SERVERS);
     url = servers[0];
     if (Cancelled(job))
@@ -3506,24 +3643,19 @@ static void RunJob(GameJob *job, const char *gamesPath)
     dprintf("[game] %s: \"%s\", %I64u packed from %I64u, %I64u unpacked, crc %08lX\n", req.zipName, member.name,
             member.packed, dataStart, member.unpacked, member.crc);
 
-    char root[300], dir[320], note[STAGING_NOTE_MAX], wasHere[STAGING_NOTE_MAX];
+    char root[300], dir[320], note[STAGING_NOTE_MAX];
     StagingRoot(gamesPath, root, sizeof(root));
     CreateDirectoryA(root, NULL);
     StagingDirFor(root, req, dir, sizeof(dir));
-    StagingNoteText(req, dataStart, member.packed, member.crc, note, sizeof(note));
 
-    // What a run before this one left here, if it was downloading this same
-    // file. A compressed RAR's pieces are deleted as the unpacking passes
-    // them, and the unpacking itself can't be picked up part way through, so
-    // those always start over.
-    ReadStagingNote(dir, wasHere, sizeof(wasHere));
-    const bool pickUp = !compressedRar && wasHere[0] != '\0' && strcmp(wasHere, note) == 0;
+    unsigned long long pieceSize;
+    const bool pickUp = ChoosePieceSize(dir, req, dataStart, member, compressedRar, background, &pieceSize, note,
+                                        sizeof(note));
     if (!pickUp)
-    {
-        if (wasHere[0] != '\0')
-            dprintf("[game] what's staged here isn't this download any more - starting over\n");
         DiscardStaging(dir);
-    }
+    // One that has begun in the background stays there, PC helper or not.
+    const bool bigPieces = pieceSize == BACKGROUND_PIECE_SIZE;
+    background = bigPieces && BackgroundAvailable();
 
     if (!CreateDirectoryA(dir, NULL))
     {
@@ -3538,16 +3670,16 @@ static void RunJob(GameJob *job, const char *gamesPath)
         dprintf("[game] couldn't write the note in %s - this download won't be picked up again\n", dir);
 
     // --- Download, and index as the pieces land -----------------------------
-    ZipPieces pieces(dir, PIECE_SIZE);
+    ZipPieces pieces(dir, pieceSize);
 
-    const unsigned long pieceCount = (unsigned long)((needed + PIECE_SIZE - 1) / PIECE_SIZE);
+    const unsigned long pieceCount = (unsigned long)((needed + pieceSize - 1) / pieceSize);
     bool *done = (bool *)calloc(pieceCount, sizeof(bool));
     bool *wasStaged = (bool *)calloc(pieceCount, sizeof(bool)); // of those, the ones that were already here
     unsigned long long stagedBytes = 0;
     unsigned long stagedPieces = 0;
     if (done != NULL && wasStaged != NULL && pickUp)
     {
-        stagedBytes = ScanStagedPieces(pieces, pieceCount, needed, done, &stagedPieces);
+        stagedBytes = ScanStagedPieces(pieces, pieceSize, pieceCount, needed, done, &stagedPieces);
         memcpy(wasStaged, done, pieceCount * sizeof(bool));
         if (stagedPieces > 0)
             dprintf("[game] %lu of %lu pieces are already here (%I64u MB) - carrying on from them\n", stagedPieces,
@@ -3571,15 +3703,24 @@ static void RunJob(GameJob *job, const char *gamesPath)
     else
         DiscardStagingIndex(dir); // it goes with this download's pieces or not at all
 
+    // A compressed RAR's image, unpacked. Half of one from an earlier run is
+    // of no use.
+    char imageDir[340];
+    _snprintf(imageDir, sizeof(imageDir), "%s\\image", dir);
+    imageDir[sizeof(imageDir) - 1] = '\0';
+    if (compressedRar && pickUp)
+        RemoveFolder(imageDir);
+
     // Room for the zip and the game. The game is at most the image's size;
     // checked again, exactly, once the image says how big the game is. A
     // compressed RAR is unpacked to an image first, and its download is
     // deleted as the unpacking passes it: at worst the whole download and the
     // image, or the image and the game. Pieces already staged are space
     // already spent, so only the rest of the download is asked for.
-    const unsigned long long spaceNeeded = compressedRar
-        ? (needed > member.unpacked ? needed : member.unpacked) + member.unpacked
-        : (needed - stagedBytes) + member.unpacked;
+    const unsigned long long spent =
+        stagedBytes + (bigPieces && pickUp ? BegunPieceBytes(pieces, pieceCount, background) : 0);
+    const unsigned long long spaceNeeded =
+        (compressedRar && member.unpacked > needed ? member.unpacked : needed) + member.unpacked - spent;
     unsigned long long freeSpace = 0;
     if (DriveFreeSpace(gamesPath, &freeSpace) && freeSpace < spaceNeeded + SPACE_MARGIN)
     {
@@ -3591,16 +3732,12 @@ static void RunJob(GameJob *job, const char *gamesPath)
         free(done);
         free(wasStaged);
         free(savedPoints);
-        if (stagedPieces == 0)
+        if (spent == 0)
             DiscardStaging(dir); // nothing of worth in it - don't leave it sitting there
         FinishLocked(job, QUEUE_OUTCOME_NO_SPACE, Tr(STR_NOT_ENOUGH_SPACE), detail, true);
         return;
     }
 
-    // A compressed RAR's image, unpacked.
-    char imageDir[340];
-    _snprintf(imageDir, sizeof(imageDir), "%s\\image", dir);
-    imageDir[sizeof(imageDir) - 1] = '\0';
     ZipPieces imagePieces(imageDir, PIECE_SIZE);
     if (compressedRar && !CreateDirectoryA(imageDir, NULL))
     {
@@ -3611,6 +3748,23 @@ static void RunJob(GameJob *job, const char *gamesPath)
         FinishLocked(job, QUEUE_OUTCOME_FAILED, Tr(STR_COULDNT_INSTALL), Tr(STR_THE_STAGING_FOLDER_COULDNT_BE), true);
         return;
     }
+
+    // In the background if it can be. The code below then finds every piece
+    // here, or a stop to carry out. It downloads what is missing itself if
+    // the downloader isn't there after all.
+    int backgroundStatus = background ? 200 : BACKGROUND_UNAVAILABLE;
+    if (background && !haveIndex && done != NULL && wasStaged != NULL && stagedPieces < pieceCount)
+    {
+        backgroundStatus = FetchInBackground(job, archiveUrl, pieces, pieceSize, pieceCount, needed);
+        stagedBytes = ScanStagedPieces(pieces, pieceSize, pieceCount, needed, done, &stagedPieces);
+        memcpy(wasStaged, done, pieceCount * sizeof(bool));
+    }
+    if (backgroundStatus == BACKGROUND_UNAVAILABLE && !viaHelper && !ranked && stagedPieces < pieceCount)
+    {
+        SetPhase(job, GAME_STEP_FINDING, Tr(STR_FINDING_THE_FASTEST_SERVER), 0, 0, 0);
+        serverCount = RankServers(job, url, req.item, encodedZip, auth, req.zipSize, servers, MAX_SERVERS);
+    }
+
     Download d;
     for (int i = 0; i < serverCount; ++i)
         d.servers[i] = servers[i];
@@ -3621,14 +3775,18 @@ static void RunJob(GameJob *job, const char *gamesPath)
     d.leftHelperAt = 0;
     d.auth = auth;
     d.pieces = &pieces;
+    d.pieceSize = pieceSize;
     d.total = needed;
     d.pieceCount = pieceCount;
     d.nextPiece = 0;
     d.done = done;
     d.doneBytes = stagedBytes;
     d.movedBytes = 0;
-    d.failed = false;
-    d.failStatus = 0;
+    // A stop isn't a failure: the job's own flags say what it was, and a resume
+    // that comes this late carries on here.
+    d.failed = backgroundStatus != 200 && backgroundStatus != BACKGROUND_STOPPED &&
+               backgroundStatus != BACKGROUND_UNAVAILABLE;
+    d.failStatus = d.failed ? backgroundStatus : 0;
     d.cancel = &job->cancel;
     d.pause = &job->pause;
     d.pieceReady = CreateEvent(NULL, FALSE, FALSE, NULL);
@@ -3663,7 +3821,7 @@ static void RunJob(GameJob *job, const char *gamesPath)
             CloseHandle(d.pieceReady);
         delete indexer;
         free(chunk);
-        if (stagedPieces == 0)
+        if (spent == 0)
             DiscardStaging(dir);
         FinishLocked(job, QUEUE_OUTCOME_FAILED, Tr(STR_COULDNT_INSTALL), Tr(STR_OUT_OF_MEMORY), true);
         return;
@@ -3753,7 +3911,7 @@ static void RunJob(GameJob *job, const char *gamesPath)
             unsigned long long rate = 0;
             if (wasStaged[index])
             {
-                shown = (unsigned long long)index * PIECE_SIZE;
+                shown = (unsigned long long)index * pieceSize;
                 if (shown > needed)
                     shown = needed;
                 if (ms > 3000)
@@ -3782,8 +3940,8 @@ static void RunJob(GameJob *job, const char *gamesPath)
             break;
 
         // Feed it to the indexer - only the member's compressed bytes.
-        unsigned long long from = (unsigned long long)index * PIECE_SIZE;
-        unsigned long long to = from + PIECE_SIZE;
+        unsigned long long from = (unsigned long long)index * pieceSize;
+        unsigned long long to = from + pieceSize;
         if (to > needed)
             to = needed;
         if (from < dataStart)
@@ -3868,7 +4026,7 @@ static void RunJob(GameJob *job, const char *gamesPath)
         // simply failed - archive.org stopping, the keys refused - keeps it
         // too, as it was good as far as it got; one that arrived whole and
         // then failed its checksum does not, as its bytes are the problem.
-        EndStaging(dir, !compressedRar && (cancelled ? (ClosingDown() || Paused(job)) : !indexOk));
+        EndStaging(dir, (!compressedRar || bigPieces) && (cancelled ? (ClosingDown() || Paused(job)) : !indexOk));
 
         if (cancelled)
             FinishLocked(job, QUEUE_OUTCOME_CANCELLED, Tr(STR_STOPPED), Tr(STR_NOTHING_WAS_INSTALLED), false);

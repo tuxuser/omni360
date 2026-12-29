@@ -211,6 +211,9 @@
     <ClCompile Include="src\InflateSource.cpp">
       <Filter>Source Files\Installs</Filter>
     </ClCompile>
+    <ClCompile Include="src\BackgroundTransfer.cpp">
+      <Filter>Source Files\Installs</Filter>
+    </ClCompile>
     <ClCompile Include="src\DownloadQueue.cpp">
       <Filter>Source Files\Installs</Filter>
     </ClCompile>

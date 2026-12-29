@@ -578,6 +578,7 @@
     <ClCompile Include="src\ButtonDesign.cpp" />
     <ClCompile Include="src\UpdateCheck.cpp" />
     <ClCompile Include="src\InflateSource.cpp" />
+    <ClCompile Include="src\BackgroundTransfer.cpp" />
     <ClCompile Include="src\DownloadQueue.cpp" />
     <ClCompile Include="src\SearchWorker.cpp" />
     <ClCompile Include="src\CoverArt.cpp" />
